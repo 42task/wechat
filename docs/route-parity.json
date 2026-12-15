@@ -15160,6 +15160,24 @@
   ],
   "knownDifferences": [
     {
+      "id": "admin-user-directory",
+      "method": "POST",
+      "path": "/admin-api/users/search",
+      "source": "No admin user directory.",
+      "target": "Only root can search WeChat users by ID, nickname or phone. Returns masked phone numbers and linked device IDs.",
+      "reason": "Support scoped administrator assignment without putting phone searches in URLs.",
+      "tests": ["tests/integration/http.test.ts"]
+    },
+    {
+      "id": "admin-user-device-assignment",
+      "method": "PUT",
+      "path": "/admin-api/users/{id}/devices",
+      "source": "No web management of device permissions.",
+      "target": "Only root can edit non-root user device assignments with an expected previous selection.",
+      "reason": "Derive manager permissions from the existing control table and prevent stale overwrites.",
+      "tests": ["tests/integration/http.test.ts"]
+    },
+    {
       "id": "admin-mini-code",
       "method": "POST",
       "path": "/admin-api/scan-login/tickets",

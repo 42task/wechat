@@ -1,6 +1,7 @@
 import type { Context, Handler, Services } from '../core/contracts';
 import type { ApiRouter } from '../core/router';
 import { ApiError } from '../core/errors';
+import { UserAccess } from './user-access';
 import { AdminDevices } from './devices';
 import { ScanTickets } from './tickets';
 import { AdminAuth } from './auth';
@@ -19,6 +20,23 @@ export function registerAdmin(router: ApiRouter, s: Services): void {
   route('POST', '/admin-api/login', ctx => auth.login(ctx, () => tickets.cancelCurrent(ctx)));
   route('POST', '/admin-api/refresh', ctx => auth.refresh(ctx.body.refreshToken));
   route('POST', '/admin-api/logout', ctx => auth.logout(ctx, () => tickets.cancelCurrent(ctx)));
+  const access = new UserAccess(s.db);
+  const requireRoot = async (ctx: Context) => {
+    const actor = await auth.user(ctx);
+    if (!actor) throw new ApiError(401, '请先登录管理后台');
+    if (actor.role !== 'admin') throw new ApiError(403, '仅平台管理员可管理用户身份');
+    return actor;
+  };
+  // Keep phone searches out of URLs and proxy access logs.
+  route('POST', '/admin-api/users/search', async ctx => {
+    await requireRoot(ctx);
+    return access.search(ctx.body);
+  });
+  route('PUT', '/admin-api/users/:id/devices', async ctx => {
+    const actor = await requireRoot(ctx);
+    if (!ctx.req.is('application/json')) throw new ApiError(422, '请使用 JSON 提交设备列表');
+    return access.assign(actor.username, ctx.params.id, ctx.req.body);
+  });
   route('GET', '/admin-api/devices', async ctx => { await requireUser(ctx); return devices.list(await auth.scope(ctx)); });
   route('GET', '/admin-api/devices/:id/image-previews', async ctx => { await requireUser(ctx); return { previews: await previews.get(phpInt(ctx.params.id), await auth.scope(ctx)) }; });
   route('DELETE', '/admin-api/devices/:id', async ctx => { await requireUser(ctx); return devices.deleteDevice(phpInt(ctx.params.id), await auth.scope(ctx)); });

@@ -1,3 +1,4 @@
+import { rootPhones } from '../../src/core/auth';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import supertest from 'supertest';
 import bcrypt from 'bcryptjs';
@@ -92,6 +93,41 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
     agent.set('Authorization', `Bearer ${result.body.token.accessToken}`);
     return { agent, owner, tokens: result.body.token };
   }
+  it('searches masked identities and applies device-scoped manager changes atomically', async () => {
+    const { agent } = await login();
+    const list = '/admin-api/users/search', target = '/admin-api/users/2/devices';
+    await request.post(list).send({}).expect(401);
+    await request.put(target).send({ deviceIds: [1], expectedDeviceIds: [] }).expect(401);
+    await s.db.execute('UPDATE user SET nickname=?,tel=? WHERE id=2', ['测试_账号', '13900001234']);
+    await s.db.insert('user', { id: 3, unionid: 'test-root', tel: rootPhones[0] });
+    const lookup = await agent.post(list).send({ search: '13900001234', role: 'user' }).expect(200);
+    expect(lookup.headers['cache-control']).toBe('no-store');
+    expect(lookup.body.items).toEqual([{ id: 2, nickname: '测试_账号', phone: '139****1234', role: 'user', deviceIds: [] }]);
+    expect((await agent.post(list).send({ search: '_' }).expect(200)).body.total).toBe(1);
+    expect((await agent.post(list).send({ role: 'root' }).expect(200)).body.items.map((u: any) => u.id)).toEqual([3]);
+    await agent.put('/admin-api/users/3/devices').send({ expectedDeviceIds: [], deviceIds: [1] }).expect(409);
+    await agent.put(target).send({ role: 'root', expectedDeviceIds: [], deviceIds: [1] }).expect(422);
+    await agent.put(target).send({ deviceIds: [] }).expect(422);
+    await agent.put(target).send({ expectedDeviceIds: [], deviceIds: [1, 1] }).expect(422);
+    const assign = (expectedDeviceIds: number[], deviceIds: number[]) => agent.put(target).send({ expectedDeviceIds, deviceIds });
+    expect((await assign([], [2, 1]).expect(200)).body).toMatchObject({ role: 'manager', deviceIds: [1,2] });
+    expect((await agent.post(list).send({ role: 'manager' }).expect(200)).body.total).toBe(2);
+    const headers = { Authorization: 'Bearer ' + s.auth.issue({ id: 2 }, 'v2-user', origin).accessToken };
+    const managed = async () => (await request.get('/v2/devices/manage?sort=id').set(headers).expect(200)).body.map((d: any) => d.id);
+    expect(await managed()).toEqual([1, 2]);
+    await assign([], []).expect(409);
+    await assign([1,2], [9999]).expect(409);
+    expect(await managed()).toEqual([1,2]);
+    expect((await assign([1,2], [2]).expect(200)).body.role).toBe('manager');
+    expect(await managed()).toEqual([2]);
+    expect((await assign([2], []).expect(200)).body.role).toBe('user');
+    expect(await managed()).toEqual([]);
+    expect(await s.db.one('SELECT role FROM user WHERE id=2')).toEqual({ role: 'user' });
+    expect(await s.db.one('SELECT device_id FROM control WHERE user_id=1')).toEqual({ device_id: 1 });
+    const attempts = await Promise.all([assign([], [1]), assign([], [2])]);
+    expect(attempts.map(r => r.status).sort()).toEqual([200,409]);
+  });
+
   it('reads the default device type, persists rokid and keeps it when editing other fields', async () => {
     const authorization = `Bearer ${token}`;
     expect((await request.get('/v2/devices/1').set('Authorization', authorization).expect(200)).body.device_type).toBe('ios');
@@ -397,6 +433,8 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
     expect(consumed.body.user).toEqual({ username: 'wechat:1', role: 'device_manager' });
     expect(consumed.body.authMode).toBe('jwt');
     agent.set('Authorization', `Bearer ${consumed.body.token.accessToken}`);
+    await agent.post('/admin-api/users/search').send({}).expect(403);
+    await agent.put('/admin-api/users/1/devices').send({ expectedDeviceIds: [1], deviceIds: [2] }).expect(403);
     await agent.delete('/admin-api/devices/1').expect(403);
     await agent.post(`/admin-api/scan-login/tickets/${ticket.ticketId}/consume`).expect(409);
     expect((await agent.get('/admin-api/devices')).body.map((row: any) => row.id)).toEqual([1]);
