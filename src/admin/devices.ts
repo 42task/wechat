@@ -1,3 +1,4 @@
+import { ipLocation } from './ip-location';
 import type { Row, Services } from '../core/contracts';
 import { ApiError } from '../core/errors';
 import { defaultData } from '../v2/server';
@@ -5,8 +6,9 @@ import { copyPhpMetadata, phpArrayValues, phpNumberType, phpTrim, phpTruthy, php
 
 function content(values: unknown): string[] { return values && typeof values === 'object' ? phpArrayValues(values).filter((value): value is string => typeof value === 'string' && phpTrim(value) !== '').map(value => phpTrim(value)) : []; }
 export function normalizeDevice(device: Row, setup: Row | null): Row {
+  const ip = String(device.ip ?? '');
   const title = String(setup?.title ?? '');
-  return { id: Number(device.id), version: Number(device.version ?? 0), uuid: String(device.uuid ?? ''), deviceType: String(device.device_type ?? 'ios'), name: phpTrim(title) && phpTrim(title) !== '未知' ? phpTrim(title) : String(phpTruthy(device.tag) ? device.tag : phpTruthy(device.uuid) ? device.uuid : `设备 ${device.id}`), title, ip: String(device.ip ?? ''), status: 'unknown', createdAt: String(device.created_at ?? ''), updatedAt: String(setup?.updated_at || device.updated_at || ''), gameId: setup?.scene_id == null ? null : Number(setup.scene_id), slogans: content(setup?.slogans), pictures: content(setup?.pictures), thumbs: content(setup?.thumbs) };
+  return { id: Number(device.id), version: Number(device.version ?? 0), uuid: String(device.uuid ?? ''), deviceType: String(device.device_type ?? 'ios'), name: phpTrim(title) && phpTrim(title) !== '未知' ? phpTrim(title) : String(phpTruthy(device.tag) ? device.tag : phpTruthy(device.uuid) ? device.uuid : `设备 ${device.id}`), title, ip, ipLocation: ipLocation(ip), status: 'unknown', createdAt: String(device.created_at ?? ''), updatedAt: String(setup?.updated_at || device.updated_at || ''), gameId: setup?.scene_id == null ? null : Number(setup.scene_id), slogans: content(setup?.slogans), pictures: content(setup?.pictures), thumbs: content(setup?.thumbs) };
 }
 export function validateConfiguration(input: unknown): Row {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(422, '设备配置必须为 JSON 对象');
