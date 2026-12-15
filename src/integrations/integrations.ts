@@ -103,6 +103,35 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 const hmac256 = (key: string | Buffer, value: string) => createHmac('sha256', key).update(value).digest();
 const hmac1 = (key: string, value: string) => createHmac('sha1', key).update(value).digest('hex');
 
+const maxCodeBytes = 1024 * 1024;
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+const codeUnavailable = () => failure(502, '微信小程序码暂时不可用，请稍后重试');
+
+/** Bound the decoded stream too, even if Content-Length is absent or misleading. */
+async function readCodeBytes(response: Response): Promise<Buffer> {
+  if (!response.body) return codeUnavailable();
+  if (Number(response.headers.get('content-length')) > maxCodeBytes) {
+    await response.body.cancel().catch(() => {});
+    return codeUnavailable();
+  }
+  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size);
+      size += value.byteLength;
+      if (size > maxCodeBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+    }
+  } catch { /* Do not expose transport errors or credential-bearing URLs. */ }
+  finally { reader.releaseLock(); }
+  return codeUnavailable();
+}
+
 export class Integrations {
   readonly config: IntegrationOptions;
   private readonly fetcher: typeof fetch;
@@ -183,6 +212,45 @@ export class Integrations {
       })().finally(() => { this.accessTokenRequest = undefined; });
     }
     return this.accessTokenRequest;
+  }
+
+  adminLoginCodeEnabled(): boolean {
+    return !!this.config.appId?.trim() && !!this.config.appSecret?.trim()
+      && ['release', 'trial', 'develop'].includes(process.env.ADMIN_LOGIN_ENV_VERSION ?? 'release');
+  }
+
+  async adminLoginCode(scene: string): Promise<string> {
+    if (typeof scene !== 'string' || !/^[a-f0-9]{32}$/.test(scene)) return failure(422, '无效的登录请求');
+    if (!this.adminLoginCodeEnabled()) return failure(503, '请检查登录小程序的凭据和版本配置');
+    const version = process.env.ADMIN_LOGIN_ENV_VERSION ?? 'release';
+    const body = JSON.stringify({
+      scene, page: 'pages/auth/confirm', env_version: version, check_path: version === 'release',
+      width: 430, is_hyaline: false,
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let token: string;
+      try { token = await this.token(); }
+      catch { return failure(503, '微信接口凭据暂时不可用，请稍后重试'); }
+      const response = await this.transport(`https://api.weixin.qq.com/wxa/getwxacodeunlimit?access_token=${enc(token)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      });
+      const bytes = await readCodeBytes(response);
+      // WeChat can return an image or JSON with HTTP 200. Inspect the actual bytes.
+      const png = bytes.length > pngSignature.length && bytes.subarray(0, pngSignature.length).equals(pngSignature);
+      const jpeg = bytes.length >= 5 && bytes.readUIntBE(0, 3) === 0xffd8ff && bytes.readUInt16BE(bytes.length - 2) === 0xffd9;
+      if (response.ok && (png || jpeg)) return `data:image/${png ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}`;
+
+      let code: unknown;
+      try { code = JSON.parse(bytes.subarray(0, 4096).toString('utf8'))?.errcode; }
+      catch { return codeUnavailable(); }
+      if (typeof code !== 'number') return codeUnavailable();
+      if (code === 41030) return failure(503, '登录确认页尚未就绪，请检查小程序版本');
+      if ([40013, 40125, 48001, 48004].includes(code)) return failure(503, '微信小程序码接口配置不可用');
+      if (![40001, 40014, 42001].includes(code)) return codeUnavailable();
+      // A concurrent request may have replaced this token already.
+      if (this.accessToken?.value === token) this.accessToken = undefined;
+    }
+    return failure(503, '微信接口凭据暂时不可用，请稍后重试');
   }
 
   async phone(code: string): Promise<Row> {

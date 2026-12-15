@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { Context, Row, Services } from '../core/contracts';
 import { ApiError } from '../core/errors';
 import { equal, sha256, throttle } from './sessions';
@@ -12,7 +12,7 @@ export function canonicalOrigin(value = process.env.ADMIN_SCAN_LOGIN_ORIGIN || '
 /** QR owners are supplied by the existing Vue client's X-Admin-Scan-Owner. */
 export class ScanTickets {
   constructor(private readonly s: Services, private readonly auth: AdminAuth) {}
-  enabled(): boolean { return canonicalOrigin() !== null; }
+  enabled(): boolean { return canonicalOrigin() !== null && this.s.integrations.adminLoginCodeEnabled(); }
   private origin(): string { const origin = canonicalOrigin(); if (!origin) throw new ApiError(503, '扫码登录尚未配置', undefined, 'HttpException'); return origin; }
   private now(): number { return Math.floor(Date.now() / 1000); }
   private owner(ctx: Context, required = true): string | null {
@@ -27,8 +27,10 @@ export class ScanTickets {
   }
   private async ticket(id: string): Promise<Row> {
     if (!/^[a-f0-9]{32}$/.test(id)) throw new ApiError(404, '二维码不存在', undefined, 'HttpException');
-    await this.s.db.execute("UPDATE admin_scan_login_ticket SET status='expired' WHERE id=? AND status IN ('pending','approved') AND expires_at<=?", [id, this.now()]);
-    const row = await this.s.db.one('SELECT * FROM admin_scan_login_ticket WHERE id=?', [id]);
+    await this.s.db.execute("UPDATE admin_scan_login_ticket SET status='expired' WHERE id=? AND status IN ('pending','scanned','approved') AND expires_at<=?", [id, this.now()]);
+    // A concurrent phone decision can commit after the role lookup opened a
+    // repeatable-read snapshot. Always check the current row before proceeding.
+    const row = await this.s.db.one('SELECT * FROM admin_scan_login_ticket WHERE id=? FOR UPDATE', [id]);
     if (!row) throw new ApiError(404, '二维码不存在', undefined, 'HttpException');
     return row;
   }
@@ -43,42 +45,88 @@ export class ScanTickets {
     const ownerHash = this.owner(ctx, false), origin = canonicalOrigin();
     if (!ownerHash || !origin) return;
     await this.auth.tokens.store.withOwnerLock(ownerHash, () => this.database(() => this.s.db.transaction(async db => {
-      await db.execute("UPDATE admin_scan_login_ticket SET status='cancelled' WHERE owner_hash=? AND audience=? AND status IN ('pending','approved') AND expires_at>?", [ownerHash, origin, this.now()]);
+      await db.execute("UPDATE admin_scan_login_ticket SET status='cancelled' WHERE owner_hash=? AND audience=? AND status IN ('pending','scanned','approved') AND expires_at>?", [ownerHash, origin, this.now()]);
       await this.auth.tokens.store.assertOwnerLock(ownerHash);
     })));
   }
   async create(ctx: Context): Promise<Row> {
     const origin = this.origin(), ownerHash = this.owner(ctx)!;
+    if (!this.enabled()) throw new ApiError(503, '微信小程序码尚未配置');
     await throttle(this.s.db, ctx, `scan:create:${ctx.req.ip ?? 'unknown'}`, 15, 60);
-    const id = randomBytes(16).toString('hex'), secret = randomBytes(32).toString('hex'), now = this.now();
+    // Only the mini program receives the opaque scene. Its digest doubles as an
+    // indexed lookup key and a version check against legacy custom QR tickets.
+    const scene = randomBytes(16).toString('hex');
+    const digest = sha256(scene);
+    const id = digest.slice(0, 32);
+    // No database transaction or Redis lease while waiting on WeChat.
+    const qrImage = await this.s.integrations.adminLoginCode(scene);
+    const now = this.now();
     await this.auth.tokens.store.withOwnerLock(ownerHash, () => this.database(() => this.s.db.transaction(async db => {
-      await db.execute("UPDATE admin_scan_login_ticket SET status='cancelled' WHERE owner_hash=? AND audience=? AND status IN ('pending','approved') AND expires_at>?", [ownerHash, origin, now]);
+      await db.execute("UPDATE admin_scan_login_ticket SET status='cancelled' WHERE owner_hash=? AND audience=? AND status IN ('pending','scanned','approved') AND expires_at>?", [ownerHash, origin, now]);
       await db.execute('DELETE FROM admin_scan_login_ticket WHERE expires_at<=?', [now - 86400]);
-      await db.execute("UPDATE admin_scan_login_ticket SET status='expired' WHERE status IN ('pending','approved') AND expires_at<=?", [now]);
-      await db.insert('admin_scan_login_ticket', { id, secret_hash: sha256(secret), owner_hash: ownerHash, audience: origin, status: 'pending', created_at: now, expires_at: now + 300 });
+      await db.execute("UPDATE admin_scan_login_ticket SET status='expired' WHERE status IN ('pending','scanned','approved') AND expires_at<=?", [now]);
+      await db.insert('admin_scan_login_ticket', { id, secret_hash: digest, owner_hash: ownerHash, audience: origin, status: 'pending', created_at: now, expires_at: now + 300 });
       await this.auth.tokens.store.assertOwnerLock(ownerHash);
     })));
-    return { ticketId: id, qrText: `bujiaban-admin-login://v1/${id}?secret=${secret}&origin=${encodeURIComponent(origin)}`, expiresAt: new Date((now + 300) * 1000).toISOString().replace('.000Z', '+00:00') };
+    return { ticketId: id, qrImage, origin, confirmationCode: this.code(digest, ownerHash),
+      expiresAt: new Date((now + 300) * 1000).toISOString().replace('.000Z', '+00:00') };
+  }
+  // Bind the six digits to both parties without storing the code or
+  // making it derivable from the scene alone. All nodes use the same row.
+  private code(digest: string, ownerHash: string): string {
+    const bytes = createHmac('sha256', ownerHash).update(digest).digest();
+    return String(bytes.readUIntBE(0, 6) % 1_000_000).padStart(6, '0');
   }
   async status(ctx: Context): Promise<Row> {
     const ownerHash = this.owner(ctx)!;
     return this.database(async () => { const row = await this.ticket(ctx.params.id); this.owned(row, ownerHash); this.audience(row); return this.state(row); });
   }
-  async approve(ctx: Context, user: Row): Promise<Row> {
+  private async mobileTicket(ctx: Context, user: Row, action: 'scan' | 'confirm', operation: (row: Row) => Promise<Row>): Promise<Row> {
     this.origin();
-    await throttle(this.s.db, ctx, `scan:approve:${user.id}:${ctx.req.ip ?? 'unknown'}`, 30, 60);
-    await this.auth.requireWechatUser(Number(user.id));
-    return this.database(() => this.s.db.transaction(async db => {
-      const row = await this.ticket(ctx.params.id);
-      this.audience(row);
-      if (typeof ctx.body.secret !== 'string' || !/^[a-f0-9]{64}$/.test(ctx.body.secret) || !equal(row.secret_hash, sha256(ctx.body.secret))) throw new ApiError(403, '无效的扫码登录凭据', undefined, 'HttpException');
-      this.requireState(row, 'pending');
+    const { scene } = ctx.body;
+    if (typeof scene !== 'string' || !/^[a-f0-9]{32}$/.test(scene)) throw new ApiError(422, '小程序码无效，请重新扫码');
+    await throttle(this.s.db, ctx, `scan:${action}:${user.id}:${ctx.req.ip ?? 'unknown'}`, 30, 60);
+    const digest = sha256(scene);
+    return this.database(() => this.s.db.transaction(async () => {
       await this.auth.requireWechatUser(Number(user.id));
-      const now = this.now();
-      const changed = await db.execute("UPDATE admin_scan_login_ticket SET status='approved',approved_user_id=?,approved_at=? WHERE id=? AND status='pending' AND audience=? AND expires_at>?", [user.id, now, row.id, this.origin(), now]);
-      if (changed.affectedRows !== 1) throw new ApiError(409, '二维码状态已变化，请刷新', undefined, 'HttpException');
-      return { status: 'approved' };
+      const row = await this.ticket(digest.slice(0, 32));
+      this.audience(row);
+      if (!equal(row.secret_hash, digest)) throw new ApiError(403, '无效的扫码登录凭据');
+      if (row.status === 'scanned' && Number(row.approved_user_id) !== Number(user.id)) {
+        throw new ApiError(403, '已由其他微信账号扫码，请刷新小程序码');
+      }
+      return operation(row);
     }));
+  }
+  async scan(ctx: Context, user: Row): Promise<Row> {
+    return this.mobileTicket(ctx, user, 'scan', async row => {
+      if (row.status !== 'scanned') {
+        this.requireState(row, 'pending');
+        // Reserve the user slot on scan. Only status=approved with approved_at
+        // set may be consumed. Reopening the page as the same user is safe.
+        const changed = await this.s.db.execute(
+          "UPDATE admin_scan_login_ticket SET status='scanned',approved_user_id=? WHERE id=? AND status='pending' AND audience=? AND expires_at>?",
+          [user.id, row.id, this.origin(), this.now()]);
+        if (changed.affectedRows !== 1) throw new ApiError(409, '小程序码状态已变化，请刷新');
+      }
+      return { ...this.state(row), status: 'scanned', origin: row.audience, confirmationCode: this.code(row.secret_hash, row.owner_hash) };
+    });
+  }
+  async confirm(ctx: Context, user: Row): Promise<Row> {
+    const { approved, confirmationCode } = ctx.body;
+    if (typeof approved !== 'boolean' || typeof confirmationCode !== 'string' || !/^\d{6}$/.test(confirmationCode)) {
+      throw new ApiError(422, '请选择确认或取消，并核对六位确认码');
+    }
+    return this.mobileTicket(ctx, user, 'confirm', async row => {
+      this.requireState(row, 'scanned');
+      if (!equal(this.code(row.secret_hash, row.owner_hash), confirmationCode)) throw new ApiError(403, '确认码不一致，请重新扫码');
+      const now = this.now(), status = approved ? 'approved' : 'cancelled';
+      const changed = await this.s.db.execute(
+        "UPDATE admin_scan_login_ticket SET status=?,approved_at=? WHERE id=? AND status='scanned' AND approved_user_id=? AND audience=? AND expires_at>?",
+        [status, approved ? now : null, row.id, user.id, this.origin(), now]);
+      if (changed.affectedRows !== 1) throw new ApiError(409, '小程序码状态已变化，请刷新');
+      return { ...this.state(row), status };
+    });
   }
   async consume(ctx: Context): Promise<Row> {
     this.origin();
@@ -86,6 +134,7 @@ export class ScanTickets {
     const userId = await this.auth.tokens.store.withOwnerLock(ownerHash, () => this.database(() => this.s.db.transaction(async db => {
       const row = await this.ticket(ctx.params.id);
       this.owned(row, ownerHash); this.audience(row); this.requireState(row, 'approved');
+      if (!row.approved_at || !equal(row.id, row.secret_hash.slice(0, 32))) throw new ApiError(410, '登录方式已更新，请重新扫码');
       const userId = Number(row.approved_user_id); await this.auth.requireWechatUser(userId);
       const now = this.now();
       const changed = await db.execute("UPDATE admin_scan_login_ticket SET status='consumed',consumed_at=? WHERE id=? AND status='approved' AND owner_hash=? AND audience=? AND approved_user_id=? AND expires_at>?", [now, row.id, ownerHash, this.origin(), userId, now]);
@@ -99,7 +148,7 @@ export class ScanTickets {
     const ownerHash = this.owner(ctx)!;
     return this.auth.tokens.store.withOwnerLock(ownerHash, () => this.database(() => this.s.db.transaction(async db => {
       const row = await this.ticket(ctx.params.id); this.owned(row, ownerHash); this.audience(row);
-      await db.execute("UPDATE admin_scan_login_ticket SET status='cancelled' WHERE id=? AND owner_hash=? AND audience=? AND status IN ('pending','approved')", [row.id, ownerHash, this.origin()]);
+      await db.execute("UPDATE admin_scan_login_ticket SET status='cancelled' WHERE id=? AND owner_hash=? AND audience=? AND status IN ('pending','scanned','approved')", [row.id, ownerHash, this.origin()]);
       const result = this.state(await this.ticket(ctx.params.id));
       await this.auth.tokens.store.assertOwnerLock(ownerHash);
       return result;

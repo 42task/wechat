@@ -71,7 +71,8 @@ function fixture() {
   process.env.ADMIN_JWT_PUB_KEY = join(keyDir, 'public.pem');
   const redis = new AuthRedis();
   const db = { one: async (sql: string) => sql.includes('node_rate_limit') ? { count: 0, expires_at: Math.floor(Date.now() / 1000) + 60 } : null, execute: async () => ({ affectedRows: 1 }), insert: async (_table: string, row: Row) => row, update: async (_table: string, _id: unknown, row: Row) => row, transaction: async (operation: any) => operation(db) };
-  const services = { db, redis, auth: { bearer: async () => ({ id: 1 }) }, catalog: { getGames: async () => [] } } as unknown as Services;
+  const integrations = { adminLoginCodeEnabled: () => true, adminLoginCode: async () => 'data:image/png;base64,MTIz' };
+  const services = { db, redis, integrations, auth: { bearer: async () => ({ id: 1 }) }, catalog: { getGames: async () => [] } } as unknown as Services;
   const router = new ApiRouter(); registerAdmin(router, services);
   const ctx = (method: string, body: Row = {}, headers: Row = {}) => ({ req: { method, headers, ip: '127.0.0.1' }, res: { setHeader() {}, cookie() {} }, body, query: {}, params: {} }) as unknown as Context;
   return { router, services, redis, ctx };
@@ -86,7 +87,25 @@ async function session(f: ReturnType<typeof fixture>, accessToken: string) {
 }
 
 describe('current game administrator transport', () => {
-  it('accepts password login without a browser session or CSRF token', async () => {
+  it('disables passwords and invalidates password sessions outside development and test', async () => {
+    const f = fixture(), initial = await login(f);
+    for (const env of ['production', 'staging', '']) {
+      process.env.NODE_ENV = env;
+      await expect(login(f)).rejects.toMatchObject({ status: 403 });
+      await expect(session(f, initial.token.accessToken)).rejects.toMatchObject({ status: 401 });
+      const refresh = f.router.match('POST', '/admin-api/refresh')!.route;
+      await expect(refresh.handler(f.ctx('POST', { refreshToken: initial.token.refreshToken }))).rejects.toMatchObject({ status: 401 });
+    }
+  });
+  it('rejects unavailable native code configuration without falling back to legacy QR codes', async () => {
+    const f = fixture();
+    f.services.integrations.adminLoginCodeEnabled = () => false;
+    const session = await f.router.match('GET', '/admin-api/session')!.route.handler(f.ctx('GET'));
+    expect(session).toMatchObject({ scanLoginEnabled: false });
+    const ticket = f.router.match('POST', '/admin-api/scan-login/tickets')!.route;
+    await expect(ticket.handler(f.ctx('POST', {}, { 'x-admin-scan-owner': 'd'.repeat(64) }))).rejects.toMatchObject({ status: 503 });
+  });
+  it('accepts local test password login without a browser session or CSRF token', async () => {
     const { router, ctx } = fixture();
     // Missing signing configuration is reached only after credentials pass.
     process.env.ADMIN_JWT_KEY = '/nonexistent-admin-private.pem';
@@ -160,7 +179,7 @@ describe('current game administrator transport', () => {
     const f = fixture(), route = f.router.match('POST', '/admin-api/scan-login/tickets')!.route;
     await expect(route.handler(f.ctx('POST'))).rejects.toMatchObject({ status: 400, message: '扫码浏览器凭据无效' });
     const result = await route.handler(f.ctx('POST', {}, { 'x-admin-scan-owner': 'a'.repeat(64) }));
-    expect(result).toMatchObject({ ticketId: expect.stringMatching(/^[a-f0-9]{32}$/), qrText: expect.stringContaining('bujiaban-admin-login://v1/') });
+    expect(result).toMatchObject({ ticketId: expect.stringMatching(/^[a-f0-9]{32}$/), origin: 'https://admin.example', confirmationCode: expect.stringMatching(/^\d{6}$/), qrImage: 'data:image/png;base64,MTIz' });
     expect([...f.redis.values.keys()].some(key => key.includes('owner-lock:'))).toBe(false);
   });
   it('keeps disabled or mismatched ticket audiences forbidden for status and cancel', async () => {
@@ -220,7 +239,7 @@ describe('administrator state across runtime instances', () => {
   it('keeps WeChat administrator scope tied to a live user and ignores a legacy cookie', async () => {
     const redis = new AuthRedis(), tokenService = tokens(redis, () => Math.floor(Date.now() / 1000));
     let live = true;
-    const auth = new AdminAuth({ one: async () => live ? { id: 7 } : null } as any, tokenService);
+    const auth = new AdminAuth({ one: async () => live ? { id: 7 } : null, query: async () => [{ id: 1 }] } as any, tokenService);
     const issued = await tokenService.issue({ source: 'wechat', username: 'wechat:7', wechatUserId: 7 });
     const context = { req: { headers: { authorization: `Bearer ${issued.accessToken}`, cookie: 'game_session=old-browser-identity' } } } as unknown as Context;
     expect(await auth.scope(context)).toBe(7);

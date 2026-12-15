@@ -29,9 +29,17 @@ export function registerAdmin(router: ApiRouter, s: Services): void {
   route('GET', '/admin-api/scan-login/tickets/:id', ctx => tickets.status(ctx));
   route('POST', '/admin-api/scan-login/tickets/:id/cancel', ctx => tickets.cancel(ctx));
   route('POST', '/admin-api/scan-login/tickets/:id/consume', ctx => tickets.consume(ctx));
-  route('POST', '/v2/web-login/tickets/:id/approve', async ctx => {
+  route('POST', '/v2/web-login/scan', async ctx => {
     const user = await s.auth.bearer(ctx, 'v2-user');
-    if (typeof ctx.body.secret !== 'string' || !/^[a-f0-9]{64}$/.test(ctx.body.secret)) throw new ApiError(422, '扫码登录凭据格式无效');
-    return { success: true, message: '已确认管理后台登录', data: await tickets.approve(ctx, user) };
+    return { success: true, message: '请核对电脑上的六位确认码', data: await tickets.scan(ctx, user) };
+  });
+  route('POST', '/v2/web-login/confirm', async ctx => {
+    const user = await s.auth.bearer(ctx, 'v2-user');
+    const data = await tickets.confirm(ctx, user);
+    return { success: true, message: data.status === 'approved' ? '已确认管理后台登录' : '已取消登录', data };
+  });
+  route('POST', '/v2/web-login/tickets/:id/approve', async ctx => {
+    await s.auth.bearer(ctx, 'v2-user');
+    throw new ApiError(410, '登录方式已更新，请刷新电脑页面并重新扫描小程序码');
   });
 }

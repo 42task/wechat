@@ -1,8 +1,8 @@
 # wechat — game 的 Node.js 后端
 
-使用 Node.js 24、TypeScript、NestJS 重写 [gdgeek/game](https://github.com/gdgeek/game) 的 Yii2 后端。当前后端仓库为 [42task/wechat](https://github.com/42task/wechat)，微信小程序为 [42task/bujiaban-mp](https://github.com/42task/bujiaban-mp)，两者迁移保留 Git 历史。Vue 管理前端已从原项目抽离至 [42task/checkin-frontend](https://github.com/42task/checkin-frontend)；`game` 保持未修改的 Yii 对照实现。客户端继续使用原接口。
+使用 Node.js 24、TypeScript、NestJS 重写 [gdgeek/game](https://github.com/gdgeek/game) 的 Yii2 后端。当前后端仓库为 [42task/wechat](https://github.com/42task/wechat)，微信小程序为 [42task/bujiaban-mp](https://github.com/42task/bujiaban-mp)，两者迁移保留 Git 历史。Vue 管理前端已从原项目抽离至 [42task/checkin-frontend](https://github.com/42task/checkin-frontend)；`game` 保持未修改的 Yii 对照实现。管理登录流程见[小程序码与六位数字确认](docs/ADMIN_SCAN_LOGIN.md)。
 
-兼容范围包括 `/v1` 游戏、玩家、商户、奖品、积分、签到与文件流程，`/v2` 微信身份、设备配置、版本上报、状态协调、文件与云存储，`/admin-api` 密码/扫码登录、管理 JWT 刷新和撤销、设备权限及配置，以及健康检查、受 Basic Auth 保护的 Swagger 和五个固定路径的原始公开静态文件。
+兼容范围包括 `/v1` 游戏、玩家、商户、奖品、积分、签到与文件流程，`/v2` 微信身份、设备配置、版本上报、状态协调、文件与云存储，`/admin-api` 小程序扫码确认登录、管理 JWT 刷新和撤销、设备权限及配置，以及健康检查、受 Basic Auth 保护的 Swagger 和五个固定路径的原始公开静态文件。
 
 ## 启动
 
@@ -16,9 +16,9 @@ npm start
 
 数据库使用 MySQL，Redis 沿用 Yii Redis ActiveRecord 键格式。`JWT_KEY` 兼容原密钥文件，亦可使用 `JWT_SECRET`；要接收原 Token，必须配置相同签名密钥。原微信、腾讯云环境变量名称也可继续使用，详见 [集成说明](src/integrations/README.md)。
 
-Web 管理端使用当前 Yii 的独立 `game-admin` ES256 Bearer JWT，登录和扫码消费返回 `{user,token,authMode:"jwt"}`，通过 `/admin-api/refresh` 轮换刷新令牌，退出撤销整次登录。访问令牌最长三小时，刷新不会延长原八小时期限。扫码浏览器凭据使用现有 `X-Admin-Scan-Owner` 请求头；管理端不要求 Cookie 或 CSRF。
+Web 管理端使用当前 Yii 的独立 `game-admin` ES256 Bearer JWT，扫码确认后由发起浏览器兑换，返回 `{user,token,authMode:"jwt"}`，通过 `/admin-api/refresh` 轮换刷新令牌，退出撤销整次登录。访问令牌最长三小时，刷新不会延长原八小时期限。扫码浏览器凭据使用现有 `X-Admin-Scan-Owner` 请求头；管理端不要求 Cookie 或 CSRF。
 
-沿用相同 `ADMIN_JWT_KEY` / `ADMIN_JWT_PUB_KEY`、`ADMIN_AUTH_ISSUER` 以及 `ADMIN_AUTH_REDIS_*` 后，Yii 与 Node 可共享管理令牌、刷新状态、密码限流和扫码 owner 锁。认证 Redis 独立于业务 Redis 配置，连接失败返回 503。小程序继续使用原 HS256 Bearer Token，v1/v2 与管理身份域严格隔离。本次 b0、b1 均经用户分别明确批准设置 `GAME_DEV_AUTH=1`，延续各自 Yii `YII_ENV=dev` 的设备免签策略：设备 refresh 鉴权跳过 time/hash 和 token 格式检查，仍需 token 及唯一的 uuid/id/key；小程序 JWT 和支付回调验签保持原规则。扫码 create/approve 的 Yii FileCache 与 Node SQL 限流计数不共享。
+沿用相同 `ADMIN_JWT_KEY` / `ADMIN_JWT_PUB_KEY`、`ADMIN_AUTH_ISSUER` 以及 `ADMIN_AUTH_REDIS_*` 后，各 Node 实例共享管理令牌、刷新状态和扫码浏览器锁。生产环境禁用密码及旧密码会话，不能与旧登录服务混合分流。认证 Redis 独立于业务 Redis 配置，连接失败返回 503。小程序继续使用原 HS256 Bearer Token，v1/v2 与管理身份域严格隔离。本次 b0、b1 均经用户分别明确批准设置 `GAME_DEV_AUTH=1`，延续各自 Yii `YII_ENV=dev` 的设备免签策略：设备 refresh 鉴权跳过 time/hash 和 token 格式检查，仍需 token 及唯一的 uuid/id/key；小程序 JWT 和支付回调验签保持原规则。扫码创建、核验和确认使用共享 SQL 限流。
 
 ## 数据库
 
@@ -40,7 +40,7 @@ npm run migrate -- --bootstrap
 
 冻结源的 v2 历史迁移删除了 `device.shop_id`，但 v1 游戏仍依赖它。`database/002-v1-compatibility.sql` 恢复可空关联列和外键。已经丢失的设备与商户映射需要从可信备份核对恢复，代码不能推断历史归属。初始化 SQL 来自 65 个源迁移的最终状态；生成器只用于离线核对，服务运行不依赖 PHP。
 
-当前管理员设备删除入口为 `DELETE /admin-api/devices/:id`，仅密码管理员可用。存在未结束的游戏时返回 409；删除配置和关联时保留已结束游戏记录及原时间字段。必须先完成记录保留迁移，旧未升级的表结构会拒绝删除。已有外键通过单条 ALTER 原子更新；重复迁移不修改业务数据。
+当前管理员设备删除入口为 `DELETE /admin-api/devices/:id`，生产环境仅限微信 root 使用。存在未结束的游戏时返回 409；删除配置和关联时保留已结束游戏记录及原时间字段。必须先完成记录保留迁移，旧未升级的表结构会拒绝删除。已有外键通过单条 ALTER 原子更新；重复迁移不修改业务数据。
 
 ## 验证
 

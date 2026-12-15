@@ -8,7 +8,9 @@ export function equal(left: unknown, right: unknown): boolean { return typeof le
 export async function throttle(db: Database, ctx: Context, key: string, limit: number, window: number, count = true): Promise<void> {
   const now = Math.floor(Date.now() / 1000), id = sha256(key);
   const limited = await db.transaction(async tx => {
-    await tx.execute('INSERT IGNORE INTO node_rate_limit (id,count,expires_at) VALUES (?,0,?)', [id, now + window]);
+    // Acquire an exclusive lock up front. Concurrent INSERT IGNOREs on an
+    // existing limit can deadlock when both upgrade to SELECT FOR UPDATE.
+    await tx.execute('INSERT INTO node_rate_limit (id,count,expires_at) VALUES (?,0,?) ON DUPLICATE KEY UPDATE id=id', [id, now + window]);
     const row = (await tx.one('SELECT * FROM node_rate_limit WHERE id=? FOR UPDATE', [id]))!;
     if (Number(row.expires_at) <= now) { row.count = 0; row.expires_at = now + window; }
     if (Number(row.count) >= limit) return Number(row.expires_at) - now;

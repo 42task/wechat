@@ -13,6 +13,7 @@ Modern names take precedence over the existing Yii variable names:
 | --- | --- | --- |
 | Mini program AppID | `WECHAT_APP_ID` | same |
 | Mini program secret | `WECHAT_APP_SECRET` | `WECHAT_SECRET` |
+| Admin login mini program version | `ADMIN_LOGIN_ENV_VERSION` | defaults to `release` |
 | Merchant ID | `WECHAT_PAY_MCH_ID` | `WECHAT_MCH_ID` |
 | Merchant serial | `WECHAT_PAY_SERIAL_NO` | extracted from X.509 PEM/path `WECHAT_CERTIFICATE` |
 | Merchant private key | `WECHAT_PAY_PRIVATE_KEY` (PEM) / `WECHAT_PAY_PRIVATE_KEY_PATH` | `WECHAT_PRIVATE_KEY` (PEM/path) |
@@ -45,6 +46,20 @@ Signing credentials stay on the server. The client receives only mini program
 payment parameters, presigned object URLs, and scoped temporary STS credentials.
 Provider error status, public SDK exception types and messages follow the current
 Yii actions. Local key material is never included in the comparison artifacts.
+
+## Admin login codes
+
+The server calls WeChat `getwxacodeunlimit` with the primary mini program's
+cached stable token and a 32-character lowercase hex scene. The code opens
+`pages/auth/confirm`. Its scene contains no administrator credentials,
+browser proof or confirmation digits. Each browser receives its own image
+as a PNG or JPEG data URL. Keep login responses out of caches and logs.
+
+Publish the confirmation page before using `release`, which asks WeChat to
+check the page path. For testing, set `ADMIN_LOGIN_ENV_VERSION` to `trial` or
+`develop` and scan with an account authorized for that version. Missing primary
+credentials and unsupported versions disable code generation. The server retries a rejected token once and
+discards raw provider errors.
 
 ## Compatibility boundaries
 

@@ -30,7 +30,7 @@ Node 后端使用独立镜像 `hkccr.ccs.tencentyun.com/gdgeek/wechat2`，Portai
 | 数据库 / Redis | 对应现有 `game` 的连接配置 | 对应现有 `game` 的连接配置 |
 | `GAME_KEYS_DIRECTORY` | 宿主机只读密钥目录 | 宿主机只读密钥目录 |
 
-示例中的 `JWT_KEY_FILE`、`ADMIN_JWT_KEY_FILE`、`ADMIN_JWT_PUB_KEY_FILE` 是该密钥目录内现有文件的相对路径。`ADMIN_AUTH_ISSUER` 和鉴权 Redis 配置沿用 `game`，不要因入口域名变更而重新生成身份域或密钥。`ADMIN_SCAN_LOGIN_ORIGIN` 也沿用现有统一管理入口 `https://c.4mr.cn`，无需修改小程序的扫码可信域名。业务 Token 与管理 JWT 继续使用各自的凭据。
+示例中的 `JWT_KEY_FILE`、`ADMIN_JWT_KEY_FILE`、`ADMIN_JWT_PUB_KEY_FILE` 是该密钥目录内现有文件的相对路径。`ADMIN_AUTH_ISSUER` 和鉴权 Redis 配置沿用 `game`，不要因入口域名变更而重新生成身份域或密钥。`ADMIN_SCAN_LOGIN_ORIGIN` 也沿用现有统一管理入口 `https://c.4mr.cn`，无需修改小程序的扫码可信域名。业务 Token 与管理 JWT 继续使用各自的凭据。切换生产环境前，请按[扫码登录说明](ADMIN_SCAN_LOGIN.md)核实微信 root、确认页版本、微信接口权限和域名。生产环境禁用密码登录。
 
 ```yaml
 services:
@@ -64,8 +64,9 @@ services:
       ADMIN_AUTH_REDIS_DB: ${ADMIN_AUTH_REDIS_DB:-}
       ADMIN_AUTH_REDIS_PASSWORD: ${ADMIN_AUTH_REDIS_PASSWORD:-}
       ADMIN_SCAN_LOGIN_ORIGIN: ${ADMIN_SCAN_LOGIN_ORIGIN:?keep the existing game scan origin}
-      ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME}
-      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?set ADMIN_PASSWORD_HASH}
+      ADMIN_LOGIN_ENV_VERSION: ${ADMIN_LOGIN_ENV_VERSION:-release}
+      WECHAT_APP_ID: ${WECHAT_APP_ID:?set main mini program AppID}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:?set main mini program AppSecret}
       SCENE_SERVER_BASE_URL: ${SCENE_SERVER_BASE_URL:?keep the existing game scene endpoint}
     volumes:
       - ${GAME_KEYS_DIRECTORY:?set GAME_KEYS_DIRECTORY}:/run/game-keys:ro

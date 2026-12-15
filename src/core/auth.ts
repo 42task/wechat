@@ -8,6 +8,12 @@ import { ApiError } from './errors';
 
 export type IdentityDomain = 'v1-player' | 'v2-user';
 export interface TokenPair { accessToken: string; expires: string; refreshToken: string; }
+export async function resolveWechatRole(db: Database, user: Row): Promise<'root' | 'manager' | 'user'> {
+  const isRoot = ['15000159790', '15601920021'].includes(user.tel);
+  const controls = isRoot ? [] : await db.query('SELECT id FROM control WHERE user_id=? LIMIT 1', [user.id]);
+  return isRoot ? 'root' : controls.length ? 'manager' : 'user';
+}
+
 export class AuthService {
   constructor(private readonly db: Database, private readonly options: { jwtKey?: string; now?: () => number; devAuth?: boolean } = {}) {}
   private key(): KeyObject {
@@ -44,9 +50,7 @@ export class AuthService {
     return user;
   }
   async role(user: Row): Promise<Row> {
-    const isRoot = ['15000159790', '15601920021'].includes(user.tel);
-    const controls = isRoot ? [] : await this.db.query('SELECT id FROM control WHERE user_id=? LIMIT 1', [user.id]);
-    const role = isRoot ? 'root' : controls.length ? 'manager' : 'user';
+    const role = await resolveWechatRole(this.db, user);
     if (user.role !== role) await this.db.execute('UPDATE user SET role=? WHERE id=?', [role, user.id]);
     return { ...user, role };
   }

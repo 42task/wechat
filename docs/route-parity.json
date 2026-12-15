@@ -15160,6 +15160,38 @@
   ],
   "knownDifferences": [
     {
+      "id": "admin-mini-code",
+      "method": "POST",
+      "path": "/admin-api/scan-login/tickets",
+      "source": "Yii generates a custom-scheme QR containing a plaintext approval secret.",
+      "target": "WeChat mini program code, origin and six-digit comparison code, followed by a distinct scanned phase.",
+      "reason": "Native admin confirmation workflow. See tests/integration/http.test.ts."
+    },
+    {
+      "id": "admin-mobile-scan",
+      "method": "POST",
+      "path": "/v2/web-login/scan",
+      "source": "No separate scanner binding in Yii.",
+      "target": "Reserve the request for one authorized WeChat user and return the origin, code and expiry.",
+      "reason": "Scan alone cannot authorize browser login."
+    },
+    {
+      "id": "admin-mobile-confirm",
+      "method": "POST",
+      "path": "/v2/web-login/confirm",
+      "source": "No separate decision in Yii.",
+      "target": "Only the scanning user can approve or cancel after comparing six digits.",
+      "reason": "Require a matching active request and an explicit decision before consumption."
+    },
+    {
+      "id": "retired-admin-approve",
+      "method": "POST",
+      "path": "/v2/web-login/tickets/{id}/approve",
+      "source": "Custom QR secret could approve immediately.",
+      "target": "Return 410 after authentication.",
+      "reason": "The former approval endpoint must not bypass confirmation."
+    },
+    {
       "id": "diagnostic-redaction",
       "method": "GET",
       "path": "/v1/helper/print",

@@ -3,6 +3,7 @@ import supertest from 'supertest';
 import bcrypt from 'bcryptjs';
 import type { INestApplication } from '@nestjs/common';
 import { createApplication, createServices } from '../../src/application';
+import { Integrations } from '../../src/integrations/integrations';
 import { SceneCatalog } from '../../src/admin/scenes';
 import { canonicalOrigin } from '../../src/admin/tickets';
 import { MiniProgramFileService } from '../../src/v2/file-service';
@@ -15,7 +16,7 @@ import type { Services } from '../../src/core/contracts';
 describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatible database + Redis backend', () => {
   let app: INestApplication, s: Services, request: ReturnType<typeof supertest>;
   const origin = `https://game-http-${randomBytes(16).toString('hex')}.example`;
-  let token: string;
+  let token: string, scene: string;
   let keyDirectory: string;
   beforeAll(async () => {
     if (!['127.0.0.1', 'localhost'].includes(process.env.MYSQL_HOST || '') || process.env.MYSQL_DATABASE !== 'wechat_test') throw new Error('HTTP integration tests require the isolated localhost wechat_test database');
@@ -38,6 +39,17 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
     process.env.SWAGGER_USERNAME = 'docs-test';
     process.env.SWAGGER_PASSWORD = 'docs-password';
     s = createServices();
+    s.integrations = new Integrations({ appId: 'wx-test-main', appSecret: 'test-only', fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/cgi-bin/stable_token') return Response.json({ access_token: 'test-access', expires_in: 7200 });
+      if (path === '/wxa/getwxacodeunlimit') {
+        const body = JSON.parse(String(init?.body));
+        if (body.page !== 'pages/auth/confirm') throw Error('Unexpected mini program page');
+        scene = body.scene;
+        return new Response(Uint8Array.from([255, 216, 255, 0, 255, 217]));
+      }
+      throw Error('Unexpected provider request');
+    } });
     s.catalog = new SceneCatalog({ fetch: async () => new Response(JSON.stringify([{ verse_id: 3, name: 'Test scene' }])) });
     app = await createApplication(s);
     await app.listen(0, '127.0.0.1');
@@ -356,14 +368,32 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
   it('bridges a WeChat approval to an owner-bound single-use JWT login with live device scope', async () => {
     const { agent } = await browser();
     const ticket = (await agent.post('/admin-api/scan-login/tickets').expect(200)).body;
-    const secret = new URL(ticket.qrText).searchParams.get('secret');
-    const approval = await request.post(`/v2/web-login/tickets/${ticket.ticketId}/approve`).set('Authorization', `Bearer ${token}`).send({ secret }).expect(200);
+    const path = `/admin-api/scan-login/tickets/${ticket.ticketId}`;
+    expect(scene).toMatch(/^[a-f0-9]{32}$/);
+    expect(ticket).toEqual({ ticketId: expect.stringMatching(/^[a-f0-9]{32}$/), origin, expiresAt: expect.any(String),
+      confirmationCode: expect.stringMatching(/^\d{6}$/), qrImage: 'data:image/jpeg;base64,/9j/AP/Z' });
+    expect(JSON.stringify(ticket)).not.toContain(scene);
+    const row = await s.db.one('SELECT * FROM admin_scan_login_ticket WHERE id=?', [ticket.ticketId]);
+    expect(JSON.stringify(row)).not.toContain(scene);
+    const headers = { Authorization: `Bearer ${token}` };
+    const decision = { scene, confirmationCode: ticket.confirmationCode, approved: true };
+    await request.post('/v2/web-login/confirm').set(headers).send(decision).expect(409);
+    await request.post(`/v2/web-login/tickets/${ticket.ticketId}/approve`).set(headers).send({ secret: 'a'.repeat(64) }).expect(410);
+    const scan = await request.post('/v2/web-login/scan').set(headers).send({ scene }).expect(200);
+    expect(scan.headers['cache-control']).toBe('no-store');
+    expect(scan.body.data).toEqual({ status: 'scanned', origin, confirmationCode: ticket.confirmationCode, expiresAt: ticket.expiresAt });
+    expect((await request.post('/v2/web-login/scan').set(headers).send({ scene }).expect(200)).body.data).toEqual(scan.body.data);
+    expect((await agent.get(path).expect(200)).body).toEqual({ status: 'scanned', expiresAt: ticket.expiresAt });
+    await agent.post(path + '/consume').expect(409);
+    const approval = await request.post('/v2/web-login/confirm').set(headers).send(decision).expect(200);
     expect(approval.headers['cache-control']).toBe('no-store');
-    expect(approval.body).toEqual({ success: true, message: '已确认管理后台登录', data: { status: 'approved' } });
+    expect(approval.body).toEqual({ success: true, message: '已确认管理后台登录', data: { status: 'approved', expiresAt: ticket.expiresAt } });
+    await request.post('/v2/web-login/confirm').set(headers).send(decision).expect(409);
     expect((await agent.get('/admin-api/session')).body.user).toBeNull();
     const other = await browser();
     await other.agent.get(`/admin-api/scan-login/tickets/${ticket.ticketId}`).expect(404);
-    const consumed = await agent.post(`/admin-api/scan-login/tickets/${ticket.ticketId}/consume`).expect(200);
+    await other.agent.post(path + '/consume').expect(404);
+    const consumed = await agent.post(path + '/consume').expect(200);
     expect(consumed.body.user).toEqual({ username: 'wechat:1', role: 'device_manager' });
     expect(consumed.body.authMode).toBe('jwt');
     agent.set('Authorization', `Bearer ${consumed.body.token.accessToken}`);
@@ -372,15 +402,63 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
     expect((await agent.get('/admin-api/devices')).body.map((row: any) => row.id)).toEqual([1]);
     await agent.put('/admin-api/devices/2/configuration').send({ title: 'forbidden' }).expect(404);
     await s.db.execute('DELETE FROM control WHERE user_id=1');
-    expect((await agent.get('/admin-api/devices')).body).toEqual([]);
+    await agent.get('/admin-api/devices').expect(403);
   });
-  it('rejects expired/cancelled tickets and malformed secrets using the original response status', async () => {
+  it('binds a scan to the first authorized user, checks digits and roles, and honours mobile cancellation', async () => {
     const { agent } = await browser();
     const ticket = (await agent.post('/admin-api/scan-login/tickets').expect(200)).body;
-    await request.post(`/v2/web-login/tickets/${ticket.ticketId}/approve`).set('Authorization', `Bearer ${token}`).send({ secret: 'invalid' }).expect(422);
+    const path = `/admin-api/scan-login/tickets/${ticket.ticketId}`;
+    const manager = `Bearer ${token}`, other = `Bearer ${s.auth.issue({ id: 2 }, 'v2-user', origin).accessToken}`;
+    const scan = (auth: string) => request.post('/v2/web-login/scan').set('Authorization', auth).send({ scene });
+    const confirm = (auth: string, approved: unknown, confirmationCode = ticket.confirmationCode) =>
+      request.post('/v2/web-login/confirm').set('Authorization', auth).send({ scene, approved, confirmationCode });
+    await request.post('/v2/web-login/scan').send({scene}).expect(401);
+    await scan(other).expect(403);
+    await scan(manager).expect(200);
+    await s.db.insert('control', { user_id: 2, device_id: 2 });
+    await scan(other).expect(403);
+    await confirm(other, true).expect(403);
+    await confirm(other, false).expect(403);
+    await confirm(manager, 'false').expect(422);
+    await confirm(manager, true, '12345').expect(422);
+    await confirm(manager, true, ticket.confirmationCode === '000000' ? '999999' : '000000').expect(403);
+    await s.db.execute('DELETE FROM control WHERE user_id=1');
+    await confirm(manager, true).expect(403);
+    await s.db.insert('control', { user_id: 1, device_id: 1 });
+    expect((await confirm(manager, false).expect(200)).body.data.status).toBe('cancelled');
+    expect((await agent.get(path).expect(200)).body.status).toBe('cancelled');
+    await confirm(manager, true).expect(409);
+    await agent.post(path + '/consume').expect(409);
+  });
+  it('resolves competing phone decisions once and invalidates a scanned ticket on refresh', async () => {
+    const { agent } = await browser();
+    const headers = { Authorization: `Bearer ${token}` };
+    const create = async () => (await agent.post('/admin-api/scan-login/tickets').expect(200)).body;
+    const old = await create();
+    await request.post('/v2/web-login/scan').set(headers).send({ scene }).expect(200);
+    const stale = { scene, approved: true, confirmationCode: old.confirmationCode };
+    const ticket = await create();
+    await request.post('/v2/web-login/confirm').set(headers).send(stale).expect(409);
+    await request.post('/v2/web-login/scan').set(headers).send({ scene }).expect(200);
+    const results = await Promise.all([true, false].map(approved => request.post('/v2/web-login/confirm')
+      .set(headers).send({ scene, approved, confirmationCode: ticket.confirmationCode })));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const path = `/admin-api/scan-login/tickets/${ticket.ticketId}`;
+    expect((await agent.get(path).expect(200)).body.status).toBe(results.find(r => r.status === 200)!.body.data.status);
+    await agent.post(path + '/cancel').expect(200);
+    await agent.post(path + '/consume').expect(409);
+  });
+  it('rejects expired scanned tickets, invalid scenes and browser ticket IDs on the phone', async () => {
+    const { agent } = await browser();
+    const ticket = (await agent.post('/admin-api/scan-login/tickets').expect(200)).body;
+    const headers = { Authorization: `Bearer ${token}` };
+    await request.post('/v2/web-login/scan').set(headers).send({ scene: 'invalid' }).expect(422);
+    await request.post('/v2/web-login/scan').set(headers).send({ scene: ticket.ticketId }).expect(404);
+    await request.post('/v2/web-login/scan').set(headers).send({ scene }).expect(200);
     await s.db.execute('UPDATE admin_scan_login_ticket SET expires_at=1 WHERE id=?', [ticket.ticketId]);
     expect((await agent.get(`/admin-api/scan-login/tickets/${ticket.ticketId}`).expect(200)).body.status).toBe('expired');
     await agent.post(`/admin-api/scan-login/tickets/${ticket.ticketId}/consume`).expect(410);
+    await request.post('/v2/web-login/confirm').set(headers).send({ scene, approved: true, confirmationCode: ticket.confirmationCode }).expect(410);
     expect(canonicalOrigin('https://game.test:443')).toBeNull();
   });
   it('stores legacy Redis hashes and list keys that Yii2 can read', async () => {

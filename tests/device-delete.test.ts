@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context, Row, Services } from '../src/core/contracts';
 import { ApiRouter } from '../src/core/router';
+import * as wechatAuth from '../src/core/auth';
 import { AdminDevices } from '../src/admin/devices';
 import { registerAdmin } from '../src/admin';
 import { AdminTokens } from '../src/admin/tokens';
@@ -20,14 +21,14 @@ class DeleteDatabase {
     this.sqlite.exec(`
       PRAGMA foreign_keys=ON;
       CREATE TABLE player (id INTEGER PRIMARY KEY, tel TEXT NOT NULL);
-      CREATE TABLE user (id INTEGER PRIMARY KEY);
+      CREATE TABLE user (id INTEGER PRIMARY KEY, tel TEXT);
       CREATE TABLE device (id INTEGER PRIMARY KEY, uuid TEXT);
       CREATE TABLE record (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL REFERENCES player(id), device_id INTEGER ${nullable ? '' : 'NOT NULL'} REFERENCES device(id) ON DELETE CASCADE, status TEXT, game JSON, startTime TEXT, endTime TEXT, created_at TEXT, updated_at TEXT);
       CREATE TABLE setup (id INTEGER PRIMARY KEY, device_id INTEGER REFERENCES device(id) ON DELETE CASCADE, title TEXT);
       CREATE TABLE control (id INTEGER PRIMARY KEY, device_id INTEGER REFERENCES device(id) ON DELETE CASCADE, user_id INTEGER);
       CREATE TABLE manager (id INTEGER PRIMARY KEY, device_id INTEGER REFERENCES device(id) ON DELETE CASCADE, player_id INTEGER);
       INSERT INTO player VALUES (1,'player');
-      INSERT INTO user VALUES (7);
+      INSERT INTO user (id) VALUES (7);
       INSERT INTO device VALUES (1,'removed'),(2,'retained');
       INSERT INTO record VALUES (11,1,1,'finish','{"points":15}', '2026-10-20 09:00:00', '2026-10-20 09:01:00','2026-10-20 08:59:00','2026-10-20 09:01:00'),(12,1,2,'ready','{"points":4}',null,null,'2026-10-21 09:00:00','2026-10-21 09:00:00');
       INSERT INTO setup VALUES (1,1,'removed setup'),(2,2,'retained setup');
@@ -102,12 +103,21 @@ async function fixture(nullable = true, source: 'password' | 'wechat' = 'passwor
 }
 
 describe('current game administrator device deletion', () => {
-  it('allows only a password administrator and rejects anonymous or scan manager identities', async () => {
+  it('rejects anonymous users and scoped device managers', async () => {
     const manager = await fixture(true, 'wechat'), original = manager.db.snapshot();
     await expect(manager.request(1)).rejects.toMatchObject({ status: 403, message: '仅管理员可以删除设备' });
     expect(manager.db.snapshot()).toEqual(original);
     const anonymous = await fixture();
     await expect(anonymous.request(1, '')).rejects.toMatchObject({ status: 401 });
+  });
+  it('grants full administrator scope only while the WeChat user is root', async () => {
+    const f = await fixture(true, 'wechat');
+    const role = vi.spyOn(wechatAuth, 'resolveWechatRole').mockResolvedValue('root');
+    try {
+      expect(await f.request(1)).toEqual({ id: 1, deleted: true });
+      role.mockResolvedValue('manager');
+      await expect(f.request(2)).rejects.toMatchObject({ status: 403 });
+    } finally { role.mockRestore(); }
   });
   it('locks the device and detaches history without changing any business or timestamp field', async () => {
     const f = await fixture(), original = f.db.snapshot();
