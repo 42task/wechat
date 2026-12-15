@@ -1,6 +1,6 @@
 # b0 / b1 共用镜像部署
 
-两端使用同一个已经验证的 `WECHAT_IMAGE`，只在各自部署配置中保留路由、origin、MySQL、Redis、密钥卷、上游服务与设备认证策略的差异。升级时更换镜像引用即可，无需现场构建或修改业务代码。本文只提供部署配置；不会执行发布、数据库迁移或入口切换。
+B0 和 B1 均使用香港腾讯云镜像 `hkccr.ccs.tencentyun.com/gdgeek/wechat2:latest`。各自保留现有路由、origin、MySQL、Redis、密钥卷、上游服务与设备认证策略。主分支通过 CI 后更新 `latest`，两台主机的 Watchtower 按各自的轮询周期拉取镜像。
 
 当前 `compose.yaml` 用于本地构建，读取固定 `.env` 并绑定宿主机 loopback 端口；`compose.proxy.yaml` 只增加既有 Docker 网络。镜像部署使用单独的 [compose.image.yaml](../compose.image.yaml)，适用于 Compose 或现有 Portainer 的 Docker Standalone Stack。它直接复用已经存在的外部命名密钥卷，不包含数据库、Redis、备份、密钥准备或迁移辅助服务。
 
@@ -18,7 +18,7 @@
 
 | 参数 | 处理方式 |
 | --- | --- |
-| `WECHAT_IMAGE` | 两端使用同一个完整镜像引用；优先固定 digest，或固定已经核对 digest 的 `sha-<完整提交 SHA>` 标签。不要使用隐含 `main` / `latest` 默认值。 |
+| 镜像与自动更新 | 模板直接使用 `wechat2:latest` 和 `com.centurylinklabs.watchtower.enable=true`。旧环境文件中的 `WECHAT_IMAGE` 不再参与镜像选择。 |
 | `PUBLIC_ORIGIN` | 明确保留现有应用 origin，包括已有前端使用的路径；它可能与接管的 API 主机名不同，不能从路由域名自动推导。 |
 | `WECHAT_ROUTE_RULE` | 每端都保留两个原 `x2` Host 别名，再加本端已获授权的 canonical Host；下方列出各自三个域名的完整规则。它只决定入口匹配，不改写 `PUBLIC_ORIGIN`。 |
 | `WECHAT_ROUTE_ID` | 现有网络内唯一的路由/服务标识，例如 `wechat2-b0`、`wechat2-b1`。 |
@@ -46,11 +46,11 @@ Node 应用只读取 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USE
 
 ## 镜像部署模板
 
-环境文件既供应用读取，也供 Compose 插值。不要仅填写 `env_file` 而遗漏 CLI 的 `--env-file`：前者不会自动为 `image`、网络、挂载和 labels 提供插值值。
+环境文件既供应用读取，也供 Compose 插值。不要仅填写 `env_file` 而遗漏 CLI 的 `--env-file`：前者不会自动为网络、挂载和 labels 提供插值值。
 
-直接使用仓库中的 [compose.image.yaml](../compose.image.yaml)，不要和用于本地构建的两个 Compose 文件叠加。参数省略时，镜像、origin、路由、网络、外部密钥卷和密钥文件名都会明确报错；通用设备认证策略保持 `GAME_DEV_AUTH=0`。
+直接使用仓库中的 [compose.image.yaml](../compose.image.yaml)，不要和用于本地构建的两个 Compose 文件叠加。参数省略时，origin、路由、网络、外部密钥卷和密钥文件名都会明确报错；通用设备认证策略保持 `GAME_DEV_AUTH=0`。
 
-容器只在既有 Docker 网络上提供内部端口 8080，无 `ports`、无 `build`、无前端或附加基础设施。Dockerfile 已使用 `node` 用户和 `/health` 健康检查；不要覆盖成 root，也不要把服务绑定到容器内 loopback。镜像启动命令是 `node dist/main.js`，不会自动迁移。固定镜像且关闭 Watchtower，可避免此次人工切换之后又跟随其他浮动标签。
+容器只在既有 Docker 网络上提供内部端口 8080，无 `ports`、无 `build`、无前端或附加基础设施。Dockerfile 已使用 `node` 用户和 `/health` 健康检查；不要覆盖成 root，也不要把服务绑定到容器内 loopback。镜像启动命令是 `node dist/main.js`，不会自动迁移。部署主机需已有 Watchtower 和香港仓库拉取权限。各节点独立检查更新，发布涉及数据库结构变更时要先制定兼容新旧版本的迁移方案。
 
 容器 UID 为 1000。卷内目录需要允许该身份遍历，所需文件需要可读；只读挂载本身不会赋予读取权限。部署前核对现有已成功运行的密钥卷和权限，不要盲目更改 Yii 原文件的所有者或把私钥设成所有人可读。外部卷缺失时应先核对环境和卷名；不要创建一个同名空卷，也不要重新运行历史 Stack 的 root 密钥准备任务临时掩盖问题。模板的 `external: true` 和 `nocopy: true` 保证不会把新卷或镜像目录作为密钥来源。
 
@@ -59,7 +59,7 @@ Node 应用只读取 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USE
 ```dotenv
 # b0 文件；所有连接、凭据、provider 与管理配置仍从本环境现有配置保留。
 WECHAT_ENV_FILE=./deploy/b0.env
-WECHAT_IMAGE=registry.example.invalid/team/wechat2@sha256:<verified-digest>
+# 镜像由 compose.image.yaml 指向香港仓库 latest。
 PUBLIC_ORIGIN=https://frontend.example.invalid/api
 WECHAT_ROUTE_RULE='Host(`x2.b0.01xr.com`) || Host(`x2.b1.01xr.com`) || Host(`x.b0.01xr.com`)'
 WECHAT_ROUTE_ID=wechat2-b0
@@ -76,7 +76,7 @@ GAME_DEV_AUTH=1
 TRUST_PROXY=1
 ```
 
-b1 使用自己的文件、路由标识、优先级、网络和密钥卷；`WECHAT_IMAGE`、共同扫码 origin 和管理 issuer 相同，本端 `GAME_DEV_AUTH` 也明确保留已授权的 `1`。其完整 Host 规则为：
+b1 使用自己的文件、路由标识、优先级、网络和密钥卷；两端的扫码 origin 和管理 issuer 相同，本端 `GAME_DEV_AUTH` 也明确保留已授权的 `1`。其完整 Host 规则为：
 
 ```dotenv
 WECHAT_ROUTE_RULE='Host(`x2.b0.01xr.com`) || Host(`x2.b1.01xr.com`) || Host(`x.b1.01xr.com`)'
@@ -115,7 +115,7 @@ docker compose -p wechat2 --env-file ./deploy/b0.env -f compose.image.yaml up -d
 docker compose -p wechat2 --env-file ./deploy/b0.env -f compose.image.yaml ps wechat2
 ```
 
-b1 在 b1 主机执行，项目名仍为 `wechat2`，将 env 文件换成 `./deploy/b1.env`，其余命令一致。预检查的 `--project-name` 默认也是 `wechat2`。完成接管后，日后只更换经过验证的 `WECHAT_IMAGE`，重新运行预检查，再拉取与更新指定服务即可。不要加入 `--remove-orphans`，也不要执行不限定服务的整栈更新；同项目中的历史辅助容器不属于本次业务镜像更新范围。
+b1 在 b1 主机执行，项目名仍为 `wechat2`，将 env 文件换成 `./deploy/b1.env`，其余命令一致。预检查的 `--project-name` 默认也是 `wechat2`。后续镜像更新由 Watchtower 处理。两个节点的检查周期均为 180 秒，实际切换时间还取决于下载与健康检查。只更新业务容器，保留同项目的历史辅助容器。
 
 Portainer 应选用户当前打开的目标环境及当前业务容器，以实际容器配置为准；历史 Stack 21 保存的旧镜像和辅助任务没有因为单容器替换而自动同步，不能直接点击旧 Stack 的更新/重新部署。仓库中的新文件是可审查的后续部署方案，不表示该 Stack 已更新。先保留现有环境、挂载、网络、labels 和回滚镜像，再按模板核对差异；如决定继续由 Stack 管理，应先完成其保存内容与当前业务配置的单次对齐，再执行限定范围的更新。
 
@@ -129,7 +129,7 @@ Portainer 应选用户当前打开的目标环境及当前业务容器，以实�
 
 因此 b1 作为池目标或备用端也会收到 b0 的 `x2` Host；每端完整保留两个原 `x2` 别名是已经核实的运行要求。只核对每台服务器自身的 canonical 域名不能证明管理分流及小程序主备路径有效。前端配置、只读身份证明与当前验收范围见 [验证记录](VALIDATION.md)；不根据单次健康抽样推断全部故障切换或真实扫码登录已经验收。
 
-版本回滚首选恢复已知可用的 Node 镜像及其应用配置文件，继续保留两端 `x2` 别名、网络、只读密钥卷与共同的 `https://c.4mr.cn` 扫码 origin/issuer。恢复的配置仍须排除旧镜像自带的五个环境变量，并通过部署预检查；随后核对实际入口健康及镜像身份。不要通过重新部署保存内容尚未同步的旧 Stack 执行回滚。
+回滚时先核验上一个可用镜像的摘要及兼容性，再将它恢复为香港仓库的 `latest`，核对两个节点的实际提交和健康状态。保留两端的应用配置、`x2` 别名、网络、只读密钥卷与共同的 `https://c.4mr.cn` 扫码 origin/issuer。不要通过重新部署旧 Stack 执行回滚。
 
 删除本轮新增的 `x.b0.01xr.com` / `x.b1.01xr.com` 五项 canonical 路由标签，只会回退相应 canonical 入口；f 前端仍通过 `x2.b0.01xr.com` / `x2.b1.01xr.com` 访问 Node 池。保留的 Yii 容器不是这些前端池的自动备用端。若要让前端整体退回 Yii，必须另行审阅 f 的管理池、小程序主备配置、`x2` 路由目标及共同扫码 origin，明确批准并实施对应路由修改，再验证 Host / TLS SNI、证书和跨节点票据连续性。仅删除 canonical 标签或停止一个 Node，不构成前端已退回 Yii 的证据。
 
@@ -137,4 +137,4 @@ Portainer 应选用户当前打开的目标环境及当前业务容器，以实�
 
 本文依据仓库现有 Dockerfile、Compose、迁移脚本及环境变量读取代码核对。模板的结构验证使用纯合成参数；本轮实际部署与环境核对见 [验证记录](VALIDATION.md)。此新文件尚未导入或同步 Portainer 保存的 Stack，不能用它推断平台保存内容已经与当前业务容器一致。后续管理接管仍需核对实际标签、配置和路由所有权。
 
-`compose.image.yaml` 已用本机 Docker Compose 5.1.2 和纯合成参数执行 `config` 验证，覆盖新环境安全默认、显式免签，以及仅旧数据库变量、仅现代变量、两者冲突时现代变量优先的配置；检查了固定镜像、显式 origin、多别名路由、优先级、middleware、外部只读密钥卷、无宿主机端口、无构建及单服务结构。本地实际 Express / proxy-addr 合成链验证确认环境值 `1` 经当前代码转换后使用数值 hop 计数，直接传原字符串 `1` 并不等价。结构和代理语义检查均未连接 Docker daemon 或外部网络，不能代替实际部署和客户端验收。
+`compose.image.yaml` 已用本机 Docker Compose 5.1.2 和纯合成参数执行 `config` 验证，覆盖新环境安全默认、显式免签，以及仅旧数据库变量、仅现代变量、两者冲突时现代变量优先的配置；检查了镜像引用、显式 origin、多别名路由、优先级、middleware、外部只读密钥卷、无宿主机端口、无构建及单服务结构。本地实际 Express / proxy-addr 合成链验证确认环境值 `1` 经当前代码转换后使用数值 hop 计数，直接传原字符串 `1` 并不等价。结构和代理语义检查均未连接 Docker daemon 或外部网络，不能代替实际部署和客户端验收。

@@ -15,9 +15,9 @@ Node 后端使用独立镜像 `hkccr.ccs.tencentyun.com/gdgeek/wechat2`，Portai
 | `publish` | `publish`、`sha-<完整提交 SHA>` |
 | `codex/yii-node-parity-20261112` | 仅 `sha-<完整提交 SHA>`，不生成分支浮动标签 |
 
-`publish` 不更新 `main`、`latest` 或其他分支标签；发布过程不修改旧的 `gdgeek/wechat` 镜像。部署可固定完整 SHA 标签，以便核对构建及回滚。镜像内的 `GIT_COMMIT` / `BUILD_TIME` 和 OCI revision/created labels 记录构建来源。
+只有 `main` 的发布流程会更新生产标签 `latest`。完整 SHA 标签用于追溯和回滚。镜像内的 `GIT_COMMIT`、`BUILD_TIME` 和 OCI 标签记录构建来源。
 
-最初候选分支只发布完整 SHA 标签；后续同步 `main` 将按上表发布 `main/latest/sha`。CI 发布镜像不会修改 Portainer Stack；当前两台 Node 固定 SHA 与 digest，不跟随 `latest`。更新前保留已知可用镜像和应用配置，只更新 Node 业务服务；现有旧 Stack 的密钥准备、备份或迁移任务可能在整栈部署时重跑，不能据此执行镜像更新。
+B0 和 B1 的 `wechat2` 均跟踪香港仓库的 `latest`。两台主机已有 Watchtower，每 180 秒独立检查一次。发布后分别核对 [B0](https://c.4mr.cn/api/backends/b0/health) 和 [B1](https://c.4mr.cn/api/backends/b1/health) 的 `gitCommit` 和 `status`。CI 不会同步 Portainer 中旧 Stack 的定义，整栈重建会重跑旧的密钥准备、备份和迁移任务。
 
 ## 历史首次创建示例（当前更新不使用）
 

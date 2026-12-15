@@ -2,7 +2,8 @@
 # through both --env-file (Compose interpolation) and WECHAT_ENV_FILE (container).
 services:
   wechat2:
-    image: ${WECHAT_IMAGE:?set the verified pinned image}
+    image: hkccr.ccs.tencentyun.com/gdgeek/wechat2:latest
+    pull_policy: always
     restart: unless-stopped
     env_file:
       - ${WECHAT_ENV_FILE:?set the environment file}
@@ -38,7 +39,7 @@ services:
       - traefik.http.routers.${WECHAT_ROUTE_ID:?set a unique router id}.tls=true
       - traefik.http.routers.${WECHAT_ROUTE_ID:?set a unique router id}.service=${WECHAT_ROUTE_ID:?set a unique service id}
       - traefik.http.services.${WECHAT_ROUTE_ID:?set a unique service id}.loadbalancer.server.port=8080
-      - com.centurylinklabs.watchtower.enable=false
+      - com.centurylinklabs.watchtower.enable=true
 
 networks:
   backend:
