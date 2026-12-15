@@ -9,12 +9,19 @@ function ids(input: unknown): number[] {
   return [...input].sort((a, b) => a - b);
 }
 
+// WeChat's bind-phone endpoint stores the verified number in user.tel.
+// Treat empty values and legacy placeholders as unbound in both reads and writes.
+function boundPhone(user: Row): string {
+  const tel = typeof user.tel === 'string' ? user.tel.trim() : '';
+  return /^\+?\d+$/.test(tel) && /[1-9]/.test(tel) ? tel : '';
+}
+
 function entry(user: Row, deviceIds: number[]) {
-  const tel = String(user.tel || '');
+  const tel = boundPhone(user);
   return {
     id: user.id, nickname: user.nickname || '',
     phone: tel ? (tel.length >= 8 ? tel.slice(0, 3) + '****' + tel.slice(-4) : '****') : '',
-    role: rootPhones.includes(tel) ? 'root' : deviceIds.length ? 'manager' : 'user',
+    role: rootPhones.includes(user.tel) ? 'root' : deviceIds.length ? 'manager' : 'user',
     deviceIds,
   };
 }
@@ -59,6 +66,7 @@ export class UserAccess {
       const target = await db.one('SELECT id,nickname,tel FROM user WHERE id=? FOR UPDATE', [Number(id)]);
       if (!target) throw new ApiError(404, '未找到该用户');
       if (rootPhones.includes(target.tel)) throw new ApiError(409, '平台管理员身份受保护');
+      if (!boundPhone(target)) throw new ApiError(409, '该用户尚未绑定手机号，请先在小程序「我的」中绑定手机号，再刷新名单。');
       const links = await db.query('SELECT device_id FROM control WHERE user_id=? ORDER BY device_id FOR UPDATE', [target.id]);
       const current = [...new Set(links.map(row => row.device_id))];
       if (current.length !== expected.length || current.some((n, i) => n !== expected[i])) {

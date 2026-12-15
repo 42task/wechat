@@ -93,6 +93,28 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
     agent.set('Authorization', `Bearer ${result.body.token.accessToken}`);
     return { agent, owner, tokens: result.body.token };
   }
+  it('allows root to change access only while the target has a phone bound', async () => {
+    const { agent } = await login();
+    const change = (id: number, expectedDeviceIds: number[], deviceIds: number[]) =>
+      agent.put(`/admin-api/users/${id}/devices`).send({ expectedDeviceIds, deviceIds });
+    const lookup = async () => (await agent.post('/admin-api/users/search').send({ search: '2' }).expect(200)).body.items[0];
+    for (const tel of [null, '', '  ', '--', '0']) {
+      await s.db.execute('UPDATE user SET tel=? WHERE id=2', [tel]);
+      expect(await lookup()).toMatchObject({ id: 2, role: 'user', phone: '', deviceIds: [] });
+      expect((await change(2, [], [1]).expect(409)).body.message).toContain('绑定手机号');
+    }
+    expect(await s.db.one('SELECT id FROM control WHERE user_id=2')).toBeNull();
+    await s.db.execute('UPDATE user SET tel=? WHERE id=2', ['13900001234']);
+    expect((await change(2, [], [2]).expect(200)).body).toMatchObject({ role: 'manager', phone: '139****1234' });
+    // A binding lost between opening and saving the dialog must not allow a stale edit.
+    await s.db.execute('UPDATE user SET tel=NULL WHERE id=2');
+    await change(2, [2], [1]).expect(409);
+    await change(2, [2], []).expect(409);
+    expect(await lookup()).toMatchObject({ role: 'manager', phone: '', deviceIds: [2] });
+    await s.db.execute('UPDATE user SET tel=? WHERE id=2', ['13900001234']);
+    expect((await change(2, [2], []).expect(200)).body.role).toBe('user');
+  });
+
   it('searches masked identities and applies device-scoped manager changes atomically', async () => {
     const { agent } = await login();
     const list = '/admin-api/users/search', target = '/admin-api/users/2/devices';
