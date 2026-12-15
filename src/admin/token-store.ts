@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { ApiError } from '../core/errors';
 import { sha256 } from './sessions';
 
-export interface AdminIdentity { source: 'password' | 'wechat'; username: string; credentialFingerprint?: string; wechatUserId?: number; }
+export interface AdminIdentity { source: 'password' | 'wechat'; username: string; credentialFingerprint?: string; wechatUserId?: number; wechatLoginVersion?: 2; }
 export interface AdminRecord { identity: AdminIdentity; issuer: string; expiresAt: number; refreshHash: string; }
 export interface AuthRedis { command(args: string[]): Promise<any>; }
 export const authUnavailable = () => new ApiError(503, '管理认证服务暂时不可用，请稍后重试', undefined, 'HttpException');

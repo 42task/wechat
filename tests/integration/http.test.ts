@@ -416,12 +416,12 @@ describe.skipIf(process.env.RUN_INTEGRATION !== '1')('real HTTP + MySQL-compatib
     await scan(other).expect(403);
     await scan(manager).expect(200);
     await s.db.insert('control', { user_id: 2, device_id: 2 });
-    await scan(other).expect(403);
-    await confirm(other, true).expect(403);
-    await confirm(other, false).expect(403);
+    await scan(other).expect(409);
+    await confirm(other, true).expect(409);
+    await confirm(other, false).expect(409);
     await confirm(manager, 'false').expect(422);
     await confirm(manager, true, '12345').expect(422);
-    await confirm(manager, true, ticket.confirmationCode === '000000' ? '999999' : '000000').expect(403);
+    await confirm(manager, true, ticket.confirmationCode === '000000' ? '999999' : '000000').expect(409);
     await s.db.execute('DELETE FROM control WHERE user_id=1');
     await confirm(manager, true).expect(403);
     await s.db.insert('control', { user_id: 1, device_id: 1 });

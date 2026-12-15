@@ -92,7 +92,7 @@ async function fixture(nullable = true, source: 'password' | 'wechat' = 'passwor
   const db = new DeleteDatabase(nullable), redis = new TokenRedis();
   const services = { db, redis } as unknown as Services;
   const tokens = new AdminTokens(new AdminTokenStore(redis));
-  const pair = await tokens.issue(source === 'password' ? { source, username: 'delete-admin', credentialFingerprint: sha256('same-configured-password-hash') } : { source, username: 'wechat:7', wechatUserId: 7 });
+  const pair = await tokens.issue(source === 'password' ? { source, username: 'delete-admin', credentialFingerprint: sha256('same-configured-password-hash') } : { source, username: 'wechat:7', wechatUserId: 7, wechatLoginVersion: 2 });
   const router = new ApiRouter(); registerAdmin(router, services);
   const request = async (id: number, authorization: string | undefined = `Bearer ${pair.accessToken}`) => {
     const route = router.match('DELETE', `/admin-api/devices/${id}`);

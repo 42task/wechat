@@ -93,7 +93,7 @@ export class ScanTickets {
       this.audience(row);
       if (!equal(row.secret_hash, digest)) throw new ApiError(403, '无效的扫码登录凭据');
       if (row.status === 'scanned' && Number(row.approved_user_id) !== Number(user.id)) {
-        throw new ApiError(403, '已由其他微信账号扫码，请刷新小程序码');
+        throw new ApiError(409, '已由其他微信账号扫码，请刷新小程序码');
       }
       return operation(row);
     }));
@@ -119,7 +119,7 @@ export class ScanTickets {
     }
     return this.mobileTicket(ctx, user, 'confirm', async row => {
       this.requireState(row, 'scanned');
-      if (!equal(this.code(row.secret_hash, row.owner_hash), confirmationCode)) throw new ApiError(403, '确认码不一致，请重新扫码');
+      if (!equal(this.code(row.secret_hash, row.owner_hash), confirmationCode)) throw new ApiError(409, '确认码不一致，请重新扫码');
       const now = this.now(), status = approved ? 'approved' : 'cancelled';
       const changed = await this.s.db.execute(
         "UPDATE admin_scan_login_ticket SET status=?,approved_at=? WHERE id=? AND status='scanned' AND approved_user_id=? AND audience=? AND expires_at>?",

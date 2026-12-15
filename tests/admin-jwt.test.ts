@@ -240,7 +240,11 @@ describe('administrator state across runtime instances', () => {
     const redis = new AuthRedis(), tokenService = tokens(redis, () => Math.floor(Date.now() / 1000));
     let live = true;
     const auth = new AdminAuth({ one: async () => live ? { id: 7 } : null, query: async () => [{ id: 1 }] } as any, tokenService);
-    const issued = await tokenService.issue({ source: 'wechat', username: 'wechat:7', wechatUserId: 7 });
+    const legacy = await tokenService.issue({ source: 'wechat', username: 'wechat:7', wechatUserId: 7 });
+    const legacyContext = { req: { headers: { authorization: `Bearer ${legacy.accessToken}` } } } as unknown as Context;
+    await expect(auth.user(legacyContext)).rejects.toMatchObject({ status: 401 });
+    await expect(auth.refresh(legacy.refreshToken)).rejects.toMatchObject({ status: 401 });
+    const issued = await tokenService.issue({ source: 'wechat', username: 'wechat:7', wechatUserId: 7, wechatLoginVersion: 2 });
     const context = { req: { headers: { authorization: `Bearer ${issued.accessToken}`, cookie: 'game_session=old-browser-identity' } } } as unknown as Context;
     expect(await auth.scope(context)).toBe(7);
     expect(await auth.user(context)).toEqual({ username: 'wechat:7', role: 'device_manager' });

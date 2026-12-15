@@ -4,7 +4,7 @@
 
 ## 发布前检查
 
-1. 核实至少一个可用的「不加班」微信账号能取得现有的 root 身份。按当前微信身份规则实时判断权限，root 对应后台 admin，manager 对应 device_manager 且仅能管理分配给自己的设备。普通用户不能登录。生产不接受密码登录和已有密码会话。
+1. 核实至少一个可用的「不加班」微信账号能取得现有的 root 身份。按当前微信身份规则实时判断权限，root 对应后台 admin，manager 对应 device_manager 且仅能管理分配给自己的设备。普通用户不能登录。生产不接受密码登录，旧密码会话和旧二维码登录会话均需重新扫码。
 2. 核实主小程序的 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、微信接口调用权限、接口 IP 白名单及小程序 request 合法域名 `https://c.4mr.cn`。生产来源设置 `ADMIN_SCAN_LOGIN_ORIGIN=https://c.4mr.cn`，所有节点保持一致。
 3. 先上传含 `pages/auth/confirm` 的小程序，使用隔离环境的 `ADMIN_LOGIN_ENV_VERSION=trial` 或 `develop` 验证相应体验版或开发版。测试微信账号需要对应版本的访问权限。正式版发布后，生产设置 `release`（默认），会检查页面是否已发布。
 4. 协调切换全部 Node API 实例和独立的 `checkin-frontend`。保留原有的数据库、认证 Redis、JWT 签名密钥与 issuer。旧 Yii、旧 Node 的扫码协议不兼容。此次改动复用原有扫码表，无新增迁移。已有工程的其他迁移见[部署说明](DEPLOYMENT.md)。

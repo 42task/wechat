@@ -42,7 +42,7 @@ export class AdminAuth {
   }
   private async current(identity: AdminIdentity): Promise<boolean> {
     if (identity.source === 'password') return !!this.passwordHash() && equal(identity.username, this.username()) && equal(identity.credentialFingerprint, sha256(this.passwordHash()));
-    return identity.source === 'wechat' && Number.isInteger(identity.wechatUserId) && identity.wechatUserId! > 0
+    return identity.source === 'wechat' && identity.wechatLoginVersion === 2 && Number.isInteger(identity.wechatUserId) && identity.wechatUserId! > 0
       && identity.username === `wechat:${identity.wechatUserId}` && this.isWechatUser(identity.wechatUserId!);
   }
   async user(ctx: Context): Promise<Row | null> {
@@ -77,7 +77,7 @@ export class AdminAuth {
   }
   async loginWechat(id: number, cancelTicket: () => Promise<void>): Promise<Row> {
     await this.requireWechatUser(id); await cancelTicket();
-    return this.issue({ source: 'wechat', wechatUserId: id, username: `wechat:${id}` });
+    return this.issue({ source: 'wechat', wechatLoginVersion: 2, wechatUserId: id, username: `wechat:${id}` });
   }
   async logout(ctx: Context, cancelTicket: () => Promise<void>): Promise<Row> {
     const refresh = ctx.body.refreshToken;
